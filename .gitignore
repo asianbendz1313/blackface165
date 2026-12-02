@@ -1,0 +1,4 @@
+build/
+test/*.wav
+test/render
+test/panel.png
