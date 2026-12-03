@@ -2,6 +2,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
 #include "dsp/BassmanCore.h"
+#include "dsp/Effects.h"
 
 class BlackfaceProcessor : public juce::AudioProcessor {
 public:
@@ -19,7 +20,7 @@ public:
     const juce::String getName() const override { return "Blackface 165"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.5; }
+    double getTailLengthSeconds() const override { return 8.0; }
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
@@ -33,6 +34,10 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<float> inputPeak { 0.0f };
+    std::atomic<float> effectiveBpm { 120.0f };   // tempo the delay is using (tap or host)
+    std::atomic<bool> hostTempoActive { false };
+
+    static const juce::StringArray& subdivisionNames();
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -45,7 +50,13 @@ private:
     juce::SmoothedValue<float> sMaster, sInput;
 
     using Biquad = juce::dsp::IIR::Filter<float>;
-    std::array<Biquad, 6> cab;
+    std::array<Biquad, 8> cab;
+    juce::AudioBuffer<float> wetL, wetR;
+
+    bassman::CleanBoost boost;
+    bassman::TempoDelay delay;
+    bassman::PlateReverb reverb;
+    juce::SmoothedValue<float> sDelayMix, sReverbMix;
     juce::dsp::Convolution convolution;
     juce::File irFile;
     double baseRate = 48000.0;
