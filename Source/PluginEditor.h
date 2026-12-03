@@ -21,18 +21,44 @@ private:
         juce::Slider slider; juce::Label label;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att;
     };
+    struct Toggle {
+        juce::ToggleButton button;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> att;
+    };
     void setupKnob (Knob&, const juce::String& paramId, const juce::String& text, bool panelScale);
+    void setupToggle (Toggle&, const juce::String& paramId, const juce::String& text, bool led);
+    void tap();
 
     BlackfaceProcessor& proc;
     PanelLookAndFeel lnf;
+
+    // amp
     Knob volume, treble, bass, input, master;
-    juce::ToggleButton bright { "BRIGHT" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> brightAtt;
+    Toggle bright;
     juce::ComboBox cabBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> cabAtt;
     juce::TextButton loadIr { "Load IR..." };
     juce::Label irLabel;
     std::unique_ptr<juce::FileChooser> chooser;
+
+    // boost
+    Toggle boostOn;
+    Knob boostLevel;
+
+    // delay
+    Toggle delayOn, delaySync;
+    juce::TextButton tapButton { "TAP" };
+    juce::Label bpmLabel;
+    juce::ComboBox divBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> divAtt;
+    Knob delayFeedback, delayTone, delayMix;
+    std::vector<double> tapTimes;
+    int tapFlash = 0;
+
+    // reverb
+    Toggle reverbOn;
+    Knob reverbDecay, reverbPre, reverbTone, reverbMix;
+
     float meter = 0.0f;
     bool clipLit = false;
     int clipHold = 0;
