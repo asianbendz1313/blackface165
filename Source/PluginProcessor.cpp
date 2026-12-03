@@ -49,9 +49,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout BlackfaceProcessor::createLa
                                                    StringArray { "Greenback-style 2x12", "Loaded IR", "Off (direct)" }, 0));
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "master", 1 }, "Output", NormalisableRange<float> (-40.0f, 6.0f, 0.1f), -6.0f,
                                                   AudioParameterFloatAttributes().withLabel ("dB")));
-    // boost pedal
-    l.add (onOff ("boostOn", "Boost On", false));
-    l.add (knob0 ("boostLevel", "Boost Level", 5.0f));
+    // JFET preamp pedal (in front of the amp)
+    l.add (onOff ("boostOn", "Pedal On", false));
+    l.add (knob0 ("pedalDrive", "Pedal Drive", 3.0f));
+    l.add (knob0 ("pedalBass", "Pedal Bass", 6.0f));
+    l.add (knob0 ("pedalTreble", "Pedal Treble", 6.0f));
+    l.add (knob0 ("pedalVolume", "Pedal Volume", 6.0f));
     // delay
     l.add (onOff ("delayOn", "Delay On", false));
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "delayBpm", 1 }, "Delay Tempo", NormalisableRange<float> (40.0f, 300.0f, 0.1f), 120.0f,
@@ -87,7 +90,7 @@ void BlackfaceProcessor::prepareToPlay (double sampleRate, int samplesPerBlock) 
 
     const double osRate = sampleRate * (1 << osFactorLog2);
     core.prepare (osRate);
-    boost.prepare (osRate);
+    pedal.prepare (osRate);
     delay.prepare (sampleRate);
     reverb.prepare (sampleRate);
     wetL.setSize (1, samplesPerBlock);
@@ -147,7 +150,7 @@ void BlackfaceProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     const bool bright = p ("bright") > 0.5f;
     const int cabMode = (int) p ("cab");
     const bool boostOn = p ("boostOn") > 0.5f;
-    boost.setLevel (p ("boostLevel"));
+    pedal.setControls (p ("pedalDrive"), p ("pedalBass"), p ("pedalTreble"), p ("pedalVolume"));
 
     // ---- delay tempo: host tempo when synced and available, otherwise tap/manual ----
     double bpm = p ("delayBpm");
@@ -178,7 +181,7 @@ void BlackfaceProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     }
     inputPeak.store (std::max (peak, inputPeak.load() * 0.9f));
 
-    // ---- boost pedal + amp, 4x oversampled ----
+    // ---- JFET preamp pedal + amp, 4x oversampled ----
     juce::dsp::AudioBlock<float> block (&mono, 1, (size_t) n);
     auto up = oversampler->processSamplesUp (block);
     float* x = up.getChannelPointer (0);
@@ -196,7 +199,7 @@ void BlackfaceProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         core.setParams (cp);
         for (int i = start * factor; i < std::min (upN, (start + len) * factor); ++i) {
             double v = x[i];
-            if (boostOn) v = boost.process (v);
+            if (boostOn) v = pedal.process (v);
             x[i] = (float) core.process (v) * outputNorm;
         }
     }
