@@ -117,9 +117,12 @@ BlackfaceEditor::BlackfaceEditor (BlackfaceProcessor& p) : AudioProcessorEditor 
     irLabel.setJustificationType (Justification::centred);
     addAndMakeVisible (irLabel);
 
-    // boost
+    // JFET preamp pedal
     setupToggle (boostOn, "boostOn", "ON", true);
-    setupKnob (boostLevel, "boostLevel", "LEVEL", false);
+    setupKnob (pedalDrive, "pedalDrive", "DRIVE", false);
+    setupKnob (pedalVolume, "pedalVolume", "VOLUME", false);
+    setupKnob (pedalBass, "pedalBass", "BASS", false);
+    setupKnob (pedalTreble, "pedalTreble", "TREBLE", false);
 
     // delay
     setupToggle (delayOn, "delayOn", "ON", true);
@@ -240,7 +243,7 @@ void BlackfaceEditor::paint (Graphics& g) {
         g.setFont (FontOptions (10.0f));
         g.drawText (sub, b.reduced (12.0f, 8.0f).withHeight (18.0f), Justification::centredRight);
     };
-    section ({ 14.0f, 312.0f, 196.0f, 236.0f }, pedalFace, "CLEAN BOOST", "1-transistor");
+    section ({ 14.0f, 312.0f, 196.0f, 236.0f }, pedalFace, "JFET PREAMP", "3x J201");
     section ({ 220.0f, 312.0f, 400.0f, 236.0f }, rackFace, "DELAY", "tap tempo");
     section ({ 630.0f, 312.0f, 256.0f, 236.0f }, rackFace, "PLATE REVERB", "stereo");
 
@@ -271,9 +274,12 @@ void BlackfaceEditor::resized() {
     irLabel.setBounds (764, 114, 106, 24);
     place (master, { 720, 150, 90, 120 });
 
-    // boost
+    // JFET preamp pedal: 2x2 knobs
     boostOn.button.setBounds (26, 340, 80, 22);
-    place (boostLevel, { 47, 380, 130, 150 });
+    place (pedalDrive,  { 24, 368, 86, 88 });
+    place (pedalVolume, { 114, 368, 86, 88 });
+    place (pedalBass,   { 24, 456, 86, 88 });
+    place (pedalTreble, { 114, 456, 86, 88 });
 
     // delay
     delayOn.button.setBounds (232, 340, 60, 22);
