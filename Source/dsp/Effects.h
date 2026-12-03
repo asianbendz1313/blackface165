@@ -1,36 +1,125 @@
 #pragma once
-// Front-of-amp clean boost, tempo delay and plate reverb. Plain C++ (no JUCE).
+// Front-of-amp JFET preamp pedal, tempo delay and plate reverb. Plain C++ (no JUCE).
 #include <vector>
 #include <cmath>
 #include <algorithm>
+#include <array>
 
 namespace bassman {
 
 // ---------------------------------------------------------------------------
-// Clean boost modeled on the classic single-NPN common-emitter boost
-// (2N5088-style, 9 V): 0.1uF input cap into the bias divider, inverting gain
-// stage of up to ~+20 dB, collector swing limited by the 9 V rail (asymmetric),
-// 0.1uF output cap into the level pot. Runs at the oversampled rate.
-class CleanBoost {
+// J201 JFET common-source stage, 9 V supply: drain resistor Rd (set like the
+// build doc's bias trimmers to hit a target drain voltage), unbypassed 1k source
+// resistor. Shichman-Hodges model incl. the triode region, so the stage clips
+// asymmetrically: softly into cutoff (drain toward 9 V), harder into the triode
+// region near the source. Gate conduction clamps positive gate swing.
+class JfetStage {
 public:
-    void prepare (double fs) {
-        inHP = std::exp (-2.0 * M_PI * 40.0 / fs);   // 0.1uF into ~39k bias network
-        outHP = std::exp (-2.0 * M_PI * 16.0 / fs);  // 0.1uF into 100k level pot
+    void configure (double targetDrain, double rs = 1.0e3) {
+        Rs = rs;
+        double lo = 1e3, hi = 200e3;                      // find Rd for the target drain voltage
+        for (int i = 0; i < 60; ++i) {
+            const double mid = 0.5 * (lo + hi);
+            Rd = mid; const double vd = vdd - solve (0.0) * Rd;
+            (vd > targetDrain ? lo : hi) = mid;
+        }
+        Rd = 0.5 * (lo + hi);
+        id0 = solve (0.0);
+        vd0 = vdd - id0 * Rd;
+        for (int i = 0; i < N; ++i) table[(size_t) i] = solve (vMin + (vMax - vMin) * i / (N - 1));
+    }
+    // vg: AC gate voltage. Returns AC drain voltage (inverting).
+    double process (double vg) {
+        if (vg > 0.0) vg = 0.45 * std::log1p (vg / 0.45);   // gate-source diode conduction
+        const double x = (std::clamp (vg, vMin, vMax) - vMin) / (vMax - vMin) * (N - 1);
+        const int i = std::min ((int) x, N - 2);
+        const double id = table[(size_t) i] + (x - i) * (table[(size_t) i + 1] - table[(size_t) i]);
+        return (vdd - id * Rd) - vd0;
+    }
+    double drainResistor() const { return Rd; }
+    double quiescentDrain() const { return vd0; }
+
+private:
+    static constexpr double vdd = 9.0, idss = 0.6e-3, vp = -0.8;   // typical J201
+    static constexpr double vMin = -6.0, vMax = 3.0;
+    static constexpr int N = 4096;
+    double Rd = 15e3, Rs = 1e3, id0 = 0, vd0 = 4.5;
+    std::array<double, N> table {};
+
+    static double ids (double vgs, double vds) {
+        const double vov = vgs - vp;
+        if (vov <= 0.0 || vds <= 0.0) return 0.0;
+        if (vds < vov) return idss * (2.0 * vov * vds - vds * vds) / (vp * vp);
+        return idss * (vov * vov) / (vp * vp);
+    }
+    double solve (double vg) const {                       // Id with source degeneration + drain load
+        double lo = 0.0, hi = vdd / (Rd + Rs);
+        for (int k = 0; k < 50; ++k) {
+            const double mid = 0.5 * (lo + hi);
+            (ids (vg - mid * Rs, vdd - mid * (Rd + Rs)) > mid ? lo : hi) = mid;
+        }
+        return 0.5 * (lo + hi);
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Three-J201 preamp pedal modeled on the Benson Preamp (via the documented
+// "Son of Ben" parts list): Q1 -> 22n -> A1M Drive -> Q2 -> dual-gang B1M Bass
+// (two 22n high-pass sections) -> Q3 -> A250K Treble (470p low-pass) ->
+// 47k + A100K Volume. Bias: Q1 drain ~5.2 V, Q2/Q3 4.0 V on 9 V.
+// Runs at the oversampled rate. Signal in volts.
+class JfetPreamp {
+public:
+    void prepare (double sampleRate) {
+        fs = sampleRate;
+        q1.configure (5.2); q2.configure (4.0); q3.configure (4.0);
+        inHP.setHighpass (1.0 / (2.0 * M_PI * 100e-9 * 1e6), fs);                     // 100n into 1M
+        driveHP.setHighpass (1.0 / (2.0 * M_PI * 22e-9 * (q1.drainResistor() + 1e6)), fs); // 22n into Drive pot
+        outHP.setHighpass (5.0, fs);
+        setControls (5, 5, 5, 5);
         reset();
     }
-    void reset() { z1 = z2 = 0.0; }
-    void setLevel (double knob0to10) { gain = std::pow (10.0, (knob0to10 / 10.0) * 20.0 / 20.0); }
-    double process (double x) {
-        z1 = x + inHP * (z1 - x);
-        double v = x - z1;                          // input coupling high-pass
-        v = -gain * v;                              // inverting common-emitter stage
-        // collector headroom: ~+4.2 V up to the rail, ~-3.6 V down toward saturation
-        v = v >= 0 ? 4.2 * std::tanh (v / 4.2) : -3.6 * std::tanh (-v / 3.6);
-        z2 = v + outHP * (z2 - v);
-        return v - z2;
+    void reset() { for (auto* f : { &inHP, &driveHP, &bass1, &bass2, &treble, &outHP }) f->z = 0.0; }
+
+    void setControls (double drive, double bass, double trebleKnob, double volume) {   // all 0..10
+        driveGain = audioTaper (drive / 10.0) * 0.996 + 0.004;
+        // dual-gang linear Bass pot: each gang is a 22n high-pass, ~480 Hz (thin, mid-focused) down to ~21 Hz (full)
+        const double b = bass / 10.0;
+        const double rb = 15e3 + b * b * (1e6 * 470e3 / (1e6 + 470e3));
+        const double fb = 1.0 / (2.0 * M_PI * 22e-9 * rb);
+        bass1.setHighpass (fb, fs); bass2.setHighpass (fb, fs);
+        // Treble: A250K in series with Q3's drain resistance into 470p, ~1.3 kHz .. ~18 kHz
+        const double tr = 1.0 - trebleKnob / 10.0;
+        const double rt = q3.drainResistor() + tr * tr * 250e3;
+        treble.setLowpass (1.0 / (2.0 * M_PI * 470e-12 * rt), fs);
+        // 47k into the A100K Volume pot
+        volGain = audioTaper (volume / 10.0) * 100e3 / (47e3 + 100e3);
     }
+
+    double process (double x) {
+        x = inHP.hp (x);
+        x = q1.process (x);
+        x = driveHP.hp (x) * driveGain;
+        x = q2.process (x);
+        x = bass2.hp (bass1.hp (x));
+        x = q3.process (x);
+        x = treble.lp (x);
+        return outHP.hp (x * volGain);
+    }
+
 private:
-    double gain = 1.0, inHP = 0, outHP = 0, z1 = 0, z2 = 0;
+    struct Pole {
+        double a = 0, z = 0;
+        void setLowpass (double fc, double fs) { a = std::exp (-2.0 * M_PI * std::min (fc, 0.45 * fs) / fs); }
+        void setHighpass (double fc, double fs) { setLowpass (fc, fs); }
+        double lp (double x) { z = x + a * (z - x); return z; }
+        double hp (double x) { return x - lp (x); }
+    };
+    static double audioTaper (double r) { r = std::clamp (r, 0.0, 1.0); const double k = 3.98; return (std::exp (k * r) - 1.0) / (std::exp (k) - 1.0); }
+
+    double fs = 192000, driveGain = 0.1, volGain = 0.1;
+    JfetStage q1, q2, q3;
+    Pole inHP, driveHP, bass1, bass2, treble, outHP;
 };
 
 // ---------------------------------------------------------------------------
