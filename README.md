@@ -22,7 +22,7 @@ standalone Mac app (plus AU / VST3 plugins for later).
 
 | Section | What it is |
 |---|---|
-| Clean Boost (front of the amp) | Single-transistor clean boost (2N5088-style, 9 V): up to ~+18 dB, input/output coupling caps, soft rail clipping when pushed |
+| JFET Preamp pedal (front of the amp) | Modeled on the Benson Preamp (via the documented "Son of Ben" parts list): three J201 stages on 9 V, biased like the build doc (Q1 ~5.2 V, Q2/Q3 4.0 V drains); Drive (A1M between Q1 and Q2), dual-gang Bass high-pass, Treble low-pass, Volume. Clean boost at low Drive, overdrive around noon, fuzz at the top |
 | Delay (after the cab) | Tap tempo or DAW tempo sync; 1/2, 1/4, dotted 1/4, 1/4 triplet, 1/8, dotted 1/8, 1/8 triplet, 1/16; Feedback, Tone (darkens repeats), Mix |
 | Plate Reverb (last) | Dattorro plate algorithm, stereo output; Decay, Pre-delay, Tone, Mix |
 
