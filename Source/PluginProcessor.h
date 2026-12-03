@@ -53,7 +53,7 @@ private:
     std::array<Biquad, 8> cab;
     juce::AudioBuffer<float> wetL, wetR;
 
-    bassman::CleanBoost boost;
+    bassman::JfetPreamp pedal;
     bassman::TempoDelay delay;
     bassman::PlateReverb reverb;
     juce::SmoothedValue<float> sDelayMix, sReverbMix;
