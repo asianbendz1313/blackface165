@@ -16,7 +16,15 @@ standalone Mac app (plus AU / VST3 plugins for later).
 | 2× 6L6GC push-pull, fixed bias ~36 mA | Koren pentode model, plate swing via the OT, ~48 V bias found automatically |
 | GZ34 rectifier | Supply sag under load |
 | 820Ω / 100Ω negative feedback | Global feedback loop around inverter, power tubes and output transformer |
-| Cab | Built-in 2x12 approximation, or load any cab IR (.wav) |
+| Cab | Built-in Greenback-style (G12M) 2x12 voicing, or load any cab IR (.wav) |
+
+## Effects
+
+| Section | What it is |
+|---|---|
+| Clean Boost (front of the amp) | Single-transistor clean boost (2N5088-style, 9 V): up to ~+18 dB, input/output coupling caps, soft rail clipping when pushed |
+| Delay (after the cab) | Tap tempo or DAW tempo sync; 1/2, 1/4, dotted 1/4, 1/4 triplet, 1/8, dotted 1/8, 1/8 triplet, 1/16; Feedback, Tone (darkens repeats), Mix |
+| Plate Reverb (last) | Dattorro plate algorithm, stereo output; Decay, Pre-delay, Tone, Mix |
 
 Runs at 4× oversampling to keep distortion clean of aliasing.
 
@@ -37,6 +45,7 @@ xattr -dr com.apple.quarantine "/Applications/Blackface 165.app"
    and set buffer size to 64 or 128 samples. Unmute the input if JUCE shows the feedback warning.
 2. Set **Input Trim** so your hardest picking peaks near the top of the meter.
 3. Treat Volume like the amp: clean to ~4, edge of breakup around 5–6, cooking from 7 up.
+4. Tap the **TAP** button in quarter notes (2+ taps) to set the delay tempo; pick the subdivision from the menu.
 
 ## Not modeled yet
 
