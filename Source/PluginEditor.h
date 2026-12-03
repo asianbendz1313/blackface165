@@ -41,9 +41,9 @@ private:
     juce::Label irLabel;
     std::unique_ptr<juce::FileChooser> chooser;
 
-    // boost
+    // JFET preamp pedal
     Toggle boostOn;
-    Knob boostLevel;
+    Knob pedalDrive, pedalBass, pedalTreble, pedalVolume;
 
     // delay
     Toggle delayOn, delaySync;
