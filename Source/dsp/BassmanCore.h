@@ -6,7 +6,8 @@
 //   input -> 68k grid stopper -> V3A 12AX7 (100k plate, 1.5k/25uF cathode)
 //   -> tone stack (100k slope, 250pF treble, 0.1uF bass, 0.047uF mid,
 //      250kA treble, 250kA bass, 6.8k fixed mid) -> 1MA volume with 120pF bright cap
-//   -> V3B 12AX7 (100k plate, 1.5k/25uF) -> 220k mixing network
+//   -> V3B 12AX7 (100k plate, 1.5k/25uF) -> 220k mixing resistor
+//   -> V2B 12AX7 mixer stage with 470k plate-to-grid (shunt) feedback, shared by both channels
 //   -> V4 12AX7 long-tail phase inverter (82k / 100k plate loads)
 //   -> 0.1uF / 220k grid networks, 1.5k grid stoppers -> 2x 6L6GC push-pull, fixed bias
 //   -> output transformer -> 820 ohm / 100 ohm negative feedback back to the inverter.
@@ -40,7 +41,8 @@ public:
 
         v3a.configure (270.0, 100e3, 1.5e3, 25e-6);
         v3b.configure (270.0, 100e3, 1.5e3, 25e-6);
-        v3a.prepare (fs); v3b.prepare (fs);
+        v2b.configure (270.0, 100e3, 1.5e3, 25e-6);
+        v3a.prepare (fs); v3b.prepare (fs); v2b.prepare (fs);
 
         // input: 68k grid stopper with ~100pF Miller capacitance at the V3A grid
         inputLP.setLowpass (1.0 / (2.0 * M_PI * 68e3 * 100e-12), fs);
@@ -65,16 +67,18 @@ public:
         stack.setOutput (6);
         stack.prepare (fs);
 
-        // ---- V3B -> coupling cap -> 220k mixing resistor -> inverter grid ----
-        // nodes: 0 S (V3B plate)  1 X (after coupling cap)  2 G (inverter grid)
-        mixer.clear();
-        mixer.addCapacitor (0, 1, 0.1e-6);
-        mixer.addResistor (1, 2, 220e3);
-        mixer.addResistor (2, decltype (mixer)::GND, 220e3 + 38e3);  // other channel's mixing leg
-        mixer.addResistor (2, decltype (mixer)::GND, 1e6);           // inverter grid leak
-        mixer.setInput (0, v3b.outputResistance());
-        mixer.setOutput (2);
-        mixer.prepare (fs);
+        // ---- V3B -> 0.1uF coupling cap -> 220k mixing resistor -> V2B mixer grid ----
+        // The mixer grid node also sees the other channel's 220k mixing leg (to that
+        // channel's plate, ~38k) and the 470k feedback resistor from V2B's own plate.
+        {
+            const double gIn = 1.0 / (220e3 + v3b.outputResistance());
+            const double gOther = 1.0 / (220e3 + 38e3);
+            const double gFb = 1.0 / 470e3;
+            const double d = gIn + gOther + gFb;
+            mixA = gIn / d; mixB = gFb / d;
+        }
+        mixCoupling.setLowpass (1.0 / (2.0 * M_PI * 0.1e-6 * (v3b.outputResistance() + 220e3 + 258e3)), fs);
+        piCoupling.setLowpass (1.0 / (2.0 * M_PI * 0.02e-6 * (v2b.outputResistance() + 1e6)), fs);
 
         // ---- output transformer bandwidth (in the feedback loop) ----
         otHP.setLowpass (22.0, fs);
@@ -96,7 +100,7 @@ public:
     }
 
     void reset() {
-        v3a.reset(); v3b.reset(); stack.reset(); mixer.reset();
+        mixVg = 0.0; v3a.reset(); v3b.reset(); v2b.reset(); stack.reset(); mixCoupling.reset(); piCoupling.reset();
         inputLP.reset(); otHP.reset(); otLP.reset(); dcOut.reset();
         vcA = vcB = 0; idPrev = 0; fb = 0;
         sagLP.z = 2 * idleCurrent * 1.1 + 0.006;
@@ -122,7 +126,8 @@ public:
         x = v3a.process (x);
         x = stack.process (x);
         x = v3b.process (x);
-        x = mixer.process (x);
+        x = mixerStage (mixCoupling.hp (x));
+        x = piCoupling.hp (x);
 
         // --- long-tail phase inverter with global negative feedback ---
         const double e = x - fbBeta * fb;
@@ -163,6 +168,19 @@ private:
     static double piClip (double x) {   // inverter plate swing limits (cutoff vs. saturation)
         return x >= 0 ? 110.0 * std::tanh (x / 110.0) : -85.0 * std::tanh (-x / 85.0);
     }
+    // V2B with shunt feedback: solve vg = mixA*vin + mixB*vp(vg). vp falls as vg rises, so
+    // f(vg) = vg - mixA*vin - mixB*vp(vg) has slope >= 1 and Newton from last sample's vg converges fast.
+    double mixerStage (double vin) {
+        double vg = mixVg;
+        for (int k = 0; k < 4; ++k) {
+            const double vp = v2b.plateAt (vg);
+            const double f = vg - mixA * vin - mixB * vp;
+            const double slope = 1.0 - mixB * (v2b.plateAt (vg + 1e-3) - vp) / 1e-3;
+            vg -= f / std::max (slope, 1.0);
+        }
+        mixVg = vg;
+        return v2b.process (vg);
+    }
     double gridNode (double vDrive, double& vc) {
         const double gs = 1.0 / 40e3, gl = 1.0 / 220e3, gon = 1.0 / (1.5e3 + 1.0e3);
         double vg = (gs * (vDrive - vc) + gl * biasVoltage) / (gs + gl);
@@ -172,10 +190,10 @@ private:
         return vg;
     }
 
-    TriodeStage v3a, v3b;
+    TriodeStage v3a, v3b, v2b;
     LinearCircuit<7> stack;
-    LinearCircuit<3> mixer;
-    OnePole inputLP, otHP, otLP, sagLP, dcOut;
+    OnePole inputLP, otHP, otLP, sagLP, dcOut, mixCoupling, piCoupling;
+    double mixA = 0.4, mixB = 0.2, mixVg = 0.0;
     int rTrebleTop = 0, rTrebleBot = 0, rBass = 0, rVolTop = 0, rVolBot = 0, cBright = 0;
     Params params;
 
