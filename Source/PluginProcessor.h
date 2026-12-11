@@ -36,6 +36,7 @@ public:
     std::atomic<float> inputPeak { 0.0f };
     std::atomic<float> effectiveBpm { 120.0f };   // tempo the delay is using (tap or host)
     std::atomic<bool> hostTempoActive { false };
+    std::atomic<float> compGainReduction { 0.0f };   // dB, for the meter
 
     static const juce::StringArray& subdivisionNames();
 
@@ -53,6 +54,8 @@ private:
     std::array<Biquad, 8> cab;
     juce::AudioBuffer<float> wetL, wetR;
 
+    bassman::FetCompressor comp;
+    bassman::CleanBoost cleanBoost;
     bassman::JfetPreamp pedal;
     bassman::TempoDelay delay;
     bassman::PlateReverb reverb;
