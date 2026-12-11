@@ -64,6 +64,13 @@ public:
         return (B - ip * Ra) - vp0;
     }
 
+    // AC plate voltage the stage would give for grid voltage vg right now, without advancing state
+    double plateAt (double vg) const {
+        double u = vg - vk;
+        if (u > 0.0) u = gridC * std::log1p (u / gridC);
+        return (B - lookup (u) * Ra) - vp0;
+    }
+
     double outputResistance() const { return rOut; }
     double quiescentPlate() const { return vp0; }
     double quiescentCurrent() const { return ip0; }
