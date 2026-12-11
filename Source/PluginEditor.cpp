@@ -117,6 +117,21 @@ BlackfaceEditor::BlackfaceEditor (BlackfaceProcessor& p) : AudioProcessorEditor 
     irLabel.setJustificationType (Justification::centred);
     addAndMakeVisible (irLabel);
 
+    // 1176-style compressor
+    setupToggle (compOn, "compOn", "ON", true);
+    setupToggle (compParallel, "compParallel", "PARALLEL", true);
+    setupKnob (compInput, "compInput", "INPUT", false);
+    setupKnob (compOutput, "compOutput", "OUTPUT", false);
+    setupKnob (compAttack, "compAttack", "ATTACK", false);
+    setupKnob (compRelease, "compRelease", "RELEASE", false);
+    ratioBox.addItemList (proc.apvts.getParameter ("compRatio")->getAllValueStrings(), 1);
+    addAndMakeVisible (ratioBox);
+    ratioAtt = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "compRatio", ratioBox);
+
+    // clean boost
+    setupToggle (cboostOn, "cboostOn", "ON", true);
+    setupKnob (cboostLevel, "cboostLevel", "LEVEL", false);
+
     // JFET preamp pedal
     setupToggle (boostOn, "boostOn", "ON", true);
     setupKnob (pedalDrive, "pedalDrive", "DRIVE", false);
@@ -147,7 +162,7 @@ BlackfaceEditor::BlackfaceEditor (BlackfaceProcessor& p) : AudioProcessorEditor 
     setupKnob (reverbTone, "reverbTone", "TONE", false);
     setupKnob (reverbMix, "reverbMix", "MIX", false);
 
-    setSize (900, 590);
+    setSize (900, 840);
     startTimerHz (30);
 }
 
@@ -228,7 +243,7 @@ void BlackfaceEditor::paint (Graphics& g) {
     g.setColour (silver);
     g.drawEllipse (jewel.expanded (2.0f), 3.0f);
 
-    // ---- effects row: boost pedal, delay, plate reverb ----
+    // ---- pedalboard row (signal flows left to right into the amp) and rack row ----
     auto section = [&] (Rectangle<float> b, Colour face, const String& title, const String& sub) {
         g.setColour (Colours::black.withAlpha (0.5f));
         g.fillRoundedRectangle (b.translated (0, 3), 8.0f);
@@ -243,9 +258,28 @@ void BlackfaceEditor::paint (Graphics& g) {
         g.setFont (FontOptions (10.0f));
         g.drawText (sub, b.reduced (12.0f, 8.0f).withHeight (18.0f), Justification::centredRight);
     };
-    section ({ 14.0f, 312.0f, 196.0f, 236.0f }, pedalFace, "JFET PREAMP", "3x J201");
-    section ({ 220.0f, 312.0f, 400.0f, 236.0f }, rackFace, "DELAY", "tap tempo");
-    section ({ 630.0f, 312.0f, 256.0f, 236.0f }, rackFace, "PLATE REVERB", "stereo");
+    g.setColour (panelText.withAlpha (0.4f));
+    g.setFont (FontOptions (10.0f, Font::bold));
+    g.drawText ("GUITAR  >  COMPRESSOR  >  CLEAN BOOST  >  JFET PREAMP  >  AMP  >  CAB  >  DELAY  >  REVERB",
+                Rectangle<float> (14.0f, 300.0f, r.getWidth() - 28.0f, 16.0f), Justification::centred);
+    section ({ 14.0f, 320.0f, 392.0f, 236.0f }, Colour (0xff22262b), "FET COMPRESSOR", "1176-style");
+    section ({ 416.0f, 320.0f, 150.0f, 236.0f }, Colour (0xff2a2418), "CLEAN BOOST", "");
+    section ({ 576.0f, 320.0f, 310.0f, 236.0f }, pedalFace, "JFET PREAMP", "3x J201");
+    section ({ 14.0f, 568.0f, 520.0f, 236.0f }, rackFace, "DELAY", "tap tempo");
+    section ({ 544.0f, 568.0f, 342.0f, 236.0f }, rackFace, "PLATE REVERB", "stereo");
+
+    // compressor gain-reduction meter (fills right to left, 0..20 dB)
+    {
+        auto gm = Rectangle<float> (26.0f, 378.0f, 368.0f, 7.0f);
+        g.setColour (Colour (0xff111111));
+        g.fillRoundedRectangle (gm, 3.0f);
+        const float frac = jlimit (0.0f, 1.0f, grMeter / 20.0f);
+        g.setColour (Colour (0xffe0a33a));
+        g.fillRoundedRectangle (gm.withLeft (gm.getRight() - gm.getWidth() * frac), 3.0f);
+        g.setColour (panelText.withAlpha (0.55f));
+        g.setFont (FontOptions (9.5f));
+        g.drawText ("GAIN REDUCTION  " + String (grMeter, 1) + " dB", gm.translated (0, 9).withHeight (12), Justification::centredLeft);
+    }
 
     if (tapFlash > 0) {
         g.setColour (jewelRed.withAlpha (0.5f));
@@ -254,7 +288,7 @@ void BlackfaceEditor::paint (Graphics& g) {
 
     g.setColour (panelText.withAlpha (0.45f));
     g.setFont (FontOptions (10.0f));
-    g.drawText ("Tip: set Input Trim so your hardest picking peaks near the top of the meter, then use Volume like the amp.",
+    g.drawText ("Input Trim 0 dB is calibrated for a typical Hi-Z interface input; use it to match hotter or weaker pickups, then use Volume like the amp.",
                 r.removeFromBottom (36.0f), Justification::centred);
 }
 
@@ -274,29 +308,42 @@ void BlackfaceEditor::resized() {
     irLabel.setBounds (764, 114, 106, 24);
     place (master, { 720, 150, 90, 120 });
 
-    // JFET preamp pedal: 2x2 knobs
-    boostOn.button.setBounds (26, 340, 80, 22);
-    place (pedalDrive,  { 24, 368, 86, 88 });
-    place (pedalVolume, { 114, 368, 86, 88 });
-    place (pedalBass,   { 24, 456, 86, 88 });
-    place (pedalTreble, { 114, 456, 86, 88 });
+    // compressor
+    compOn.button.setBounds (26, 348, 60, 22);
+    ratioBox.setBounds (156, 347, 100, 24);
+    compParallel.button.setBounds (282, 348, 110, 22);
+    place (compInput,   { 22, 406, 92, 120 });
+    place (compOutput,  { 114, 406, 92, 120 });
+    place (compAttack,  { 206, 406, 92, 120 });
+    place (compRelease, { 298, 406, 92, 120 });
+
+    // clean boost
+    cboostOn.button.setBounds (428, 348, 60, 22);
+    place (cboostLevel, { 426, 392, 130, 150 });
+
+    // JFET preamp pedal
+    boostOn.button.setBounds (588, 348, 60, 22);
+    place (pedalDrive,  { 582, 406, 75, 110 });
+    place (pedalVolume, { 657, 406, 75, 110 });
+    place (pedalBass,   { 732, 406, 75, 110 });
+    place (pedalTreble, { 807, 406, 75, 110 });
 
     // delay
-    delayOn.button.setBounds (232, 340, 60, 22);
-    divBox.setBounds (340, 340, 150, 24);
-    delaySync.button.setBounds (502, 340, 110, 22);
-    tapButton.setBounds (236, 392, 92, 64);
-    bpmLabel.setBounds (226, 462, 112, 22);
-    place (delayFeedback, { 340, 384, 92, 120 });
-    place (delayTone, { 432, 384, 92, 120 });
-    place (delayMix, { 524, 384, 92, 120 });
+    delayOn.button.setBounds (26, 596, 60, 22);
+    divBox.setBounds (150, 595, 160, 24);
+    delaySync.button.setBounds (330, 596, 120, 22);
+    tapButton.setBounds (34, 648, 100, 64);
+    bpmLabel.setBounds (24, 718, 120, 22);
+    place (delayFeedback, { 160, 636, 120, 130 });
+    place (delayTone,     { 282, 636, 120, 130 });
+    place (delayMix,      { 404, 636, 120, 130 });
 
     // reverb
-    reverbOn.button.setBounds (642, 340, 60, 22);
-    place (reverbDecay, { 638, 392, 62, 100 });
-    place (reverbPre, { 700, 392, 62, 100 });
-    place (reverbTone, { 762, 392, 62, 100 });
-    place (reverbMix, { 824, 392, 62, 100 });
+    reverbOn.button.setBounds (556, 596, 60, 22);
+    place (reverbDecay, { 552, 644, 82, 110 });
+    place (reverbPre,   { 634, 644, 82, 110 });
+    place (reverbTone,  { 716, 644, 82, 110 });
+    place (reverbMix,   { 798, 644, 82, 110 });
 }
 
 void BlackfaceEditor::timerCallback() {
@@ -306,6 +353,9 @@ void BlackfaceEditor::timerCallback() {
     clipLit = clipHold > 0;
     if (clipHold > 0) --clipHold;
     repaint (20, 60, 100, 30);
+    const float gr = proc.compGainReduction.load();
+    grMeter = gr > grMeter ? gr : grMeter * 0.85f + gr * 0.15f;
+    repaint (20, 372, 380, 30);
 
     const String bpmText = String (proc.effectiveBpm.load(), 1) + (proc.hostTempoActive.load() ? " BPM (host)" : " BPM");
     if (bpmLabel.getText() != bpmText) bpmLabel.setText (bpmText, dontSendNotification);
