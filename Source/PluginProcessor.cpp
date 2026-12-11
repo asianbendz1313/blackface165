@@ -2,7 +2,7 @@
 #include "PluginEditor.h"
 
 namespace {
-constexpr float voltsAtFullScale = 1.0f;   // 0 dBFS at the interface = 1 V peak at the "input jack"
+constexpr float voltsAtFullScale = 2.0f;   // 0 dBFS at the interface = 2 V peak at the "input jack" (typical Hi-Z input with moderate gain)
 constexpr float outputNorm = 1.0f / 20.0f; // ~20 V peak on the 4 ohm secondary -> 0 dBFS
 // delay subdivisions, in quarter notes
 constexpr double subdivisionQuarters[] = { 2.0, 1.0, 1.5, 2.0 / 3.0, 0.5, 0.75, 1.0 / 3.0, 0.25 };
@@ -39,7 +39,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout BlackfaceProcessor::createLa
     };
 
     // amp
-    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "input", 1 }, "Input Trim", NormalisableRange<float> (-18.0f, 18.0f, 0.1f), 0.0f,
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "input", 1 }, "Input Trim", NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f,
                                                   AudioParameterFloatAttributes().withLabel ("dB")));
     l.add (onOff ("bright", "Bright", false));
     l.add (knob ("volume", "Volume", 4.0f));
@@ -49,7 +49,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout BlackfaceProcessor::createLa
                                                    StringArray { "Greenback-style 2x12", "Loaded IR", "Off (direct)" }, 0));
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "master", 1 }, "Output", NormalisableRange<float> (-40.0f, 6.0f, 0.1f), -6.0f,
                                                   AudioParameterFloatAttributes().withLabel ("dB")));
-    // JFET preamp pedal (in front of the amp)
+    // 1176-style compressor (first pedal)
+    l.add (onOff ("compOn", "Comp On", false));
+    l.add (knob0 ("compInput", "Comp Input", 4.0f));
+    l.add (knob0 ("compOutput", "Comp Output", 5.0f));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "compAttack", 1 }, "Comp Attack", NormalisableRange<float> (1.0f, 7.0f, 0.01f), 4.0f));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "compRelease", 1 }, "Comp Release", NormalisableRange<float> (1.0f, 7.0f, 0.01f), 4.0f));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "compRatio", 1 }, "Comp Ratio", StringArray { "4:1", "8:1", "12:1", "20:1", "All" }, 0));
+    l.add (onOff ("compParallel", "Comp Parallel", false));
+    // clean boost (second pedal)
+    l.add (onOff ("cboostOn", "Clean Boost On", false));
+    l.add (knob0 ("cboostLevel", "Clean Boost Level", 5.0f));
+    // JFET preamp pedal (third pedal, in front of the amp)
     l.add (onOff ("boostOn", "Pedal On", false));
     l.add (knob0 ("pedalDrive", "Pedal Drive", 3.0f));
     l.add (knob0 ("pedalBass", "Pedal Bass", 6.0f));
@@ -90,6 +101,8 @@ void BlackfaceProcessor::prepareToPlay (double sampleRate, int samplesPerBlock) 
 
     const double osRate = sampleRate * (1 << osFactorLog2);
     core.prepare (osRate);
+    comp.prepare (osRate);
+    cleanBoost.prepare (osRate);
     pedal.prepare (osRate);
     delay.prepare (sampleRate);
     reverb.prepare (sampleRate);
@@ -151,6 +164,10 @@ void BlackfaceProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     const int cabMode = (int) p ("cab");
     const bool boostOn = p ("boostOn") > 0.5f;
     pedal.setControls (p ("pedalDrive"), p ("pedalBass"), p ("pedalTreble"), p ("pedalVolume"));
+    const bool compOn = p ("compOn") > 0.5f;
+    const bool cboostOn = p ("cboostOn") > 0.5f;
+    comp.set (p ("compInput"), p ("compOutput"), p ("compAttack"), p ("compRelease"), (int) p ("compRatio"), p ("compParallel") > 0.5f);
+    cleanBoost.setLevel (p ("cboostLevel"));
 
     // ---- delay tempo: host tempo when synced and available, otherwise tap/manual ----
     double bpm = p ("delayBpm");
@@ -181,7 +198,7 @@ void BlackfaceProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     }
     inputPeak.store (std::max (peak, inputPeak.load() * 0.9f));
 
-    // ---- JFET preamp pedal + amp, 4x oversampled ----
+    // ---- pedals (compressor -> clean boost -> JFET preamp) + amp, 4x oversampled ----
     juce::dsp::AudioBlock<float> block (&mono, 1, (size_t) n);
     auto up = oversampler->processSamplesUp (block);
     float* x = up.getChannelPointer (0);
@@ -199,11 +216,14 @@ void BlackfaceProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         core.setParams (cp);
         for (int i = start * factor; i < std::min (upN, (start + len) * factor); ++i) {
             double v = x[i];
+            if (compOn) v = comp.process (v);
+            if (cboostOn) v = cleanBoost.process (v);
             if (boostOn) v = pedal.process (v);
             x[i] = (float) core.process (v) * outputNorm;
         }
     }
     oversampler->processSamplesDown (block);
+    compGainReduction.store (compOn ? (float) comp.gainReductionDb() : 0.0f);
 
     // ---- cabinet ----
     if (cabMode == 0) {
