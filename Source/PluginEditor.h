@@ -41,6 +41,17 @@ private:
     juce::Label irLabel;
     std::unique_ptr<juce::FileChooser> chooser;
 
+    // 1176-style compressor
+    Toggle compOn, compParallel;
+    Knob compInput, compOutput, compAttack, compRelease;
+    juce::ComboBox ratioBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> ratioAtt;
+    float grMeter = 0.0f;
+
+    // clean boost
+    Toggle cboostOn;
+    Knob cboostLevel;
+
     // JFET preamp pedal
     Toggle boostOn;
     Knob pedalDrive, pedalBass, pedalTreble, pedalVolume;
