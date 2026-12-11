@@ -1,11 +1,97 @@
 #pragma once
-// Front-of-amp JFET preamp pedal, tempo delay and plate reverb. Plain C++ (no JUCE).
+// Pedals (1176-style compressor, clean boost, JFET preamp), tempo delay and plate reverb. Plain C++ (no JUCE).
 #include <vector>
 #include <cmath>
 #include <algorithm>
 #include <array>
 
 namespace bassman {
+
+// ---------------------------------------------------------------------------
+// 1176-style FET compressor pedal. Like the 1176LN: fixed threshold, so Input
+// sets how hard you hit it; Attack ~800us (1) .. ~20us (7) and Release ~1.1 s (1)
+// .. ~50 ms (7), faster clockwise; ratios 4/8/12/20 with a soft knee; "All" mode
+// (all buttons in) = very high ratio, wide knee, release overshoot and extra grit.
+// Program-dependent release, mild output-transformer saturation, optional
+// parallel (dry+wet) mix. Runs at the oversampled rate on guitar-level volts.
+class FetCompressor {
+public:
+    void prepare (double sampleRate) { fs = sampleRate; reset(); set (4, 5, 4, 4, 0, false); }
+    void reset() { env = 0.0; grDb = 0.0; slowGr = 0.0; }
+    // input/output 0..10, attack/release 1..7, ratioIdx 0..4 (4,8,12,20,All)
+    void set (double input, double output, double attack, double release, int ratioIdx, bool parallelMix) {
+        inGain = std::pow (10.0, ((input - 4.0) * 5.0) / 20.0);        // -20 .. +30 dB
+        outGain = std::pow (10.0, ((output - 5.0) * 4.0) / 20.0);      // -20 .. +20 dB
+        const double a = std::clamp ((attack - 1.0) / 6.0, 0.0, 1.0), r = std::clamp ((release - 1.0) / 6.0, 0.0, 1.0);
+        const double tA = 800e-6 * std::pow (20e-6 / 800e-6, a);
+        const double tR = 1.1 * std::pow (0.05 / 1.1, r);
+        atk = std::exp (-1.0 / (tA * fs));
+        rel = std::exp (-1.0 / (tR * fs));
+        relSlow = std::exp (-1.0 / (tR * 4.0 * fs));
+        static const double ratios[] = { 4.0, 8.0, 12.0, 20.0, 60.0 };
+        ratioIdx = std::clamp (ratioIdx, 0, 4);
+        ratio = ratios[ratioIdx];
+        allButtons = ratioIdx == 4;
+        knee = allButtons ? 14.0 : 6.0;
+        parallel = parallelMix;
+    }
+    double gainReductionDb() const { return grDb; }
+
+    double process (double x) {
+        const double dry = x;
+        double v = x * inGain;
+        // peak detector in dB (FET follows the waveform quickly)
+        const double lvl = std::abs (v);
+        env = lvl > env ? lvl + atk * (env - lvl) : lvl + rel * (env - lvl);
+        const double over = 20.0 * std::log10 (env + 1e-9) - thresholdDb;
+        double target = 0.0;   // gain reduction in dB (positive)
+        const double slope = 1.0 - 1.0 / ratio;
+        if (over > knee * 0.5) target = over * slope;
+        else if (over > -knee * 0.5) target = slope * (over + knee * 0.5) * (over + knee * 0.5) / (2.0 * knee);
+        if (allButtons) target *= 1.15;                       // all-buttons overshoot
+        // program-dependent release: sustained compression recovers more slowly
+        slowGr = target > slowGr ? target : target + relSlow * (slowGr - target);
+        grDb = std::max (target, 0.6 * slowGr);
+        v *= std::pow (10.0, -grDb / 20.0);
+        // output transformer / FET colour; more grit with all buttons in
+        const double drive = allButtons ? 1.8 : 1.0;
+        v = std::tanh (v * 0.35 * drive) / (0.35 * drive);
+        v *= outGain;
+        return parallel ? 0.5 * (dry + v) : v;
+    }
+private:
+    double fs = 192000, inGain = 1, outGain = 1, atk = 0, rel = 0, relSlow = 0;
+    double ratio = 4, knee = 6, env = 0, grDb = 0, slowGr = 0;
+    static constexpr double thresholdDb = -16.0;   // ~0.16 V at the jack after Input gain
+    int ratioIdx = 0;
+    bool allButtons = false, parallel = false;
+};
+
+// ---------------------------------------------------------------------------
+// Clean boost modeled on the classic single-NPN common-emitter boost
+// (EHX LPB-1 style, 2N5088, 9 V): 0.1uF input cap into the bias divider, inverting
+// gain stage up to ~+20 dB, collector swing limited by the 9 V rail (asymmetric),
+// 0.1uF output cap into the level pot. Runs at the oversampled rate.
+class CleanBoost {
+public:
+    void prepare (double fs) {
+        inHP = std::exp (-2.0 * M_PI * 40.0 / fs);   // 0.1uF into ~39k bias network
+        outHP = std::exp (-2.0 * M_PI * 16.0 / fs);  // 0.1uF into 100k level pot
+        reset();
+    }
+    void reset() { z1 = z2 = 0.0; }
+    void setLevel (double knob0to10) { gain = std::pow (10.0, knob0to10 / 10.0); }   // 0 .. +20 dB
+    double process (double x) {
+        z1 = x + inHP * (z1 - x);
+        double v = x - z1;
+        v = -gain * v;
+        v = v >= 0 ? 4.2 * std::tanh (v / 4.2) : -3.6 * std::tanh (-v / 3.6);
+        z2 = v + outHP * (z2 - v);
+        return v - z2;
+    }
+private:
+    double gain = 1.0, inHP = 0, outHP = 0, z1 = 0, z2 = 0;
+};
 
 // ---------------------------------------------------------------------------
 // J201 JFET common-source stage, 9 V supply: drain resistor Rd (set like the
